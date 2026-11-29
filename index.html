@@ -33,12 +33,21 @@
     max-height: 260px; overflow: auto; white-space: pre; display: none;
   }
   .note { font-size: 12px; opacity: .7; line-height: 1.6; }
+  #dropOverlay {
+    position: fixed; inset: 0; z-index: 10; display: none;
+    align-items: center; justify-content: center; pointer-events: none;
+    background: rgba(47, 111, 237, .12);
+  }
+  #dropOverlay .box {
+    border: 3px dashed #2f6fed; border-radius: 16px; padding: 40px 56px;
+    font-size: 20px; background: Canvas; text-align: center; line-height: 1.6;
+  }
 </style>
 </head>
 <body>
 <main>
   <h1>pack-src web</h1>
-  <p class="sub">フォルダを選ぶと、その中のソースコードを「ファイル名見出し付き」の1本のテキストにまとめます。AI にローカルのコードを読ませるための道具です。処理はすべてこのブラウザの中で行われ、ファイルが外部に送られることはありません。</p>
+  <p class="sub">フォルダを選ぶか、このページへフォルダをドラッグ＆ドロップすると、その中のソースコードを「ファイル名見出し付き」の1本のテキストにまとめます。AI にローカルのコードを読ませるための道具です。処理はすべてこのブラウザの中で行われ、ファイルが外部に送られることはありません。</p>
 
   <fieldset>
     <legend>条件</legend>
@@ -71,6 +80,8 @@
 
   <p class="note">出力ファイル名は srcpack_日時_part1.txt の形で、ダウンロードフォルダに保存されます。ファイルが複数に分割された場合は、ブラウザに「複数のダウンロード」の許可を求められることがあります。</p>
 </main>
+
+<div id="dropOverlay"><div class="box">フォルダを離すと読み取ります<br><span style="font-size:13px; opacity:.7;">ファイル単体のドロップも受け付けます</span></div></div>
 
 <script>
 "use strict";
@@ -223,6 +234,112 @@ if (window.showDirectoryPicker) {
     showSelection();
   });
 }
+
+// --- Drag & drop ---------------------------------------------------------
+// Dropped folders arrive as FileSystemEntry objects (webkitGetAsEntry).
+// They are walked into the same { path, size, file } entries the picker
+// produces, with the same directory exclusions applied while walking, so
+// the rest of the pipeline cannot tell the two routes apart.
+function entryFile(entry) {
+  return new Promise((resolve, reject) => entry.file(resolve, reject));
+}
+
+// readEntries returns at most one batch (100 in Chrome) per call; keep
+// calling until an empty batch says the directory is exhausted.
+function readAllChildren(dirEntry) {
+  return new Promise((resolve, reject) => {
+    const reader = dirEntry.createReader();
+    const all = [];
+    const step = () => reader.readEntries(batch => {
+      if (!batch.length) { resolve(all); return; }
+      all.push(...batch);
+      step();
+    }, reject);
+    step();
+  });
+}
+
+async function walkEntry(entry, prefix, out) {
+  const p = prefix ? prefix + "/" + entry.name : entry.name;
+  if (entry.isDirectory) {
+    await walkDroppedChildren(entry, p, out);
+  } else if (entry.isFile) {
+    const file = await entryFile(entry);
+    out.push({ path: p, size: file.size, file });
+  }
+}
+
+async function walkDroppedChildren(dirEntry, prefix, out) {
+  for (const child of await readAllChildren(dirEntry)) {
+    if (child.isDirectory && EXCLUDE_DIRS.has(child.name)) continue;
+    await walkEntry(child, prefix, out);
+  }
+}
+
+async function acceptDrop(dataTransfer) {
+  const items = Array.from(dataTransfer.items || []).filter(i => i.kind === "file");
+  if (!items.length) return;
+  $("status").textContent = "読み取り中…";
+  try {
+    const roots = [];
+    for (const item of items) {
+      const entry = item.webkitGetAsEntry ? item.webkitGetAsEntry() : null;
+      if (entry) { roots.push(entry); continue; }
+      const file = item.getAsFile();
+      if (file) roots.push({ plainFile: file });
+    }
+    if (!roots.length) return;
+    const entries = [];
+    let rootName;
+    if (roots.length === 1 && roots[0].isDirectory) {
+      // A single dropped folder behaves exactly like picking that folder:
+      // it becomes the root and the paths are relative inside it.
+      rootName = roots[0].name;
+      await walkDroppedChildren(roots[0], "", entries);
+    } else {
+      rootName = "dropped";
+      for (const root of roots) {
+        if (root.plainFile) {
+          entries.push({ path: root.plainFile.name, size: root.plainFile.size, file: root.plainFile });
+        } else {
+          await walkEntry(root, "", entries);
+        }
+      }
+    }
+    if (!entries.length) {
+      $("status").textContent = "ドロップされたものにファイルが含まれていませんでした。";
+      return;
+    }
+    selection = { rootName, entries };
+    showSelection();
+  } catch (e) {
+    $("status").textContent = "読み取りに失敗しました: " + e.message;
+  }
+}
+
+let dragDepth = 0;
+function setDropOverlay(on) {
+  $("dropOverlay").style.display = on ? "flex" : "none";
+}
+window.addEventListener("dragenter", e => {
+  e.preventDefault();
+  if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
+    dragDepth++;
+    setDropOverlay(true);
+  }
+});
+window.addEventListener("dragover", e => e.preventDefault());
+window.addEventListener("dragleave", e => {
+  e.preventDefault();
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) setDropOverlay(false);
+});
+window.addEventListener("drop", e => {
+  e.preventDefault();
+  dragDepth = 0;
+  setDropOverlay(false);
+  acceptDrop(e.dataTransfer);
+});
 
 $("exts").addEventListener("change", showSelection);
 $("maxFileKB").addEventListener("change", showSelection);
