@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pack-src web — ソースをレビュー用テキストにまとめる</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { opacity: .75; font-size: 13px; margin: 0 0 20px; line-height: 1.6; }
+  fieldset { border: 1px solid #8884; border-radius: 8px; margin: 0 0 16px; padding: 12px 14px; }
+  legend { font-size: 13px; padding: 0 6px; }
+  label { display: block; font-size: 13px; margin: 8px 0 2px; }
+  input[type="text"], input[type="number"] {
+    width: 100%; box-sizing: border-box; padding: 6px 8px; font-size: 14px;
+    border: 1px solid #8886; border-radius: 6px; background: transparent; color: inherit;
+  }
+  .row { display: flex; gap: 12px; }
+  .row > div { flex: 1; }
+  button {
+    font-size: 15px; padding: 10px 18px; border-radius: 8px; cursor: pointer;
+    border: 1px solid #8886; background: transparent; color: inherit;
+  }
+  button.primary { background: #2f6fed; border-color: #2f6fed; color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  .actions { display: flex; gap: 12px; align-items: center; margin: 16px 0; flex-wrap: wrap; }
+  #status { font-size: 14px; line-height: 1.7; white-space: pre-wrap; }
+  #fileList {
+    font-family: ui-monospace, Consolas, monospace; font-size: 12px; line-height: 1.6;
+    border: 1px solid #8884; border-radius: 8px; padding: 10px 12px;
+    max-height: 260px; overflow: auto; white-space: pre; display: none;
+  }
+  .note { font-size: 12px; opacity: .7; line-height: 1.6; }
+</style>
+</head>
+<body>
+<main>
+  <h1>pack-src web</h1>
+  <p class="sub">フォルダを選ぶと、その中のソースコードを「ファイル名見出し付き」の1本のテキストにまとめます。AI にローカルのコードを読ませるための道具です。処理はすべてこのブラウザの中で行われ、ファイルが外部に送られることはありません。</p>
+
+  <fieldset>
+    <legend>条件</legend>
+    <label for="exts">対象の拡張子（カンマ区切り）</label>
+    <input type="text" id="exts">
+    <div class="row">
+      <div>
+        <label for="maxFileKB">1ファイルの上限 (KB)</label>
+        <input type="number" id="maxFileKB" value="512" min="1">
+      </div>
+      <div>
+        <label for="maxPartChars">分割する文字数</label>
+        <input type="number" id="maxPartChars" value="1500000" min="10000" step="10000">
+      </div>
+    </div>
+    <p class="note">.git / build / node_modules などの生成物フォルダは自動で除外されます。</p>
+  </fieldset>
+
+  <div class="actions">
+    <button id="pickDir" class="primary">フォルダを選ぶ</button>
+    <label id="fallbackWrap" style="display:none; margin:0;">
+      <span class="note" style="display:block; margin-bottom:4px;">このブラウザではこちらから選んでください</span>
+      <input type="file" id="dirInput" webkitdirectory>
+    </label>
+    <button id="pack" disabled>まとめてダウンロード</button>
+  </div>
+
+  <div id="status"></div>
+  <div id="fileList"></div>
+
+  <p class="note">出力ファイル名は srcpack_日時_part1.txt の形で、ダウンロードフォルダに保存されます。ファイルが複数に分割された場合は、ブラウザに「複数のダウンロード」の許可を求められることがあります。</p>
+</main>
+
+<script>
+"use strict";
+// === CORE LOGIC START ===
+// Pure logic shared with the PowerShell version (pack-src.ps1): same default
+// extensions, same excluded directories, same size and split limits, same
+// output format. Kept free of DOM access so it can be tested on its own.
+const DEFAULT_EXTS = ["kt","java","xml","gradle","kts","cs","swift","h","m","mm","c","cpp","py","js","ts","tsx","jsx","json","html","css","md","sh","bat","ps1","toml","yaml","yml","properties"];
+const EXCLUDE_DIRS = new Set([".git",".gradle",".idea",".vs","build","bin","obj","node_modules","Library","Temp","Logs","Pods","DerivedData",".cxx","captures"]);
+
+function extOf(name) {
+  const i = name.lastIndexOf(".");
+  return i < 0 ? "" : name.slice(i + 1).toLowerCase();
+}
+
+function pathExcluded(relPath) {
+  const segs = relPath.split("/");
+  for (let i = 0; i < segs.length - 1; i++) {
+    if (EXCLUDE_DIRS.has(segs[i])) return true;
+  }
+  return false;
+}
+
+// entries: [{ path, size }] -> those that pass the extension / size /
+// exclusion filters, sorted by path. Skipped entries are reported by reason.
+function filterEntries(entries, opts) {
+  const extSet = new Set(opts.exts.map(e => e.trim().replace(/^\./, "").toLowerCase()).filter(Boolean));
+  const maxBytes = opts.maxFileKB * 1024;
+  const kept = [];
+  const skipped = { ext: 0, size: 0, excluded: 0 };
+  for (const e of entries) {
+    if (pathExcluded(e.path)) { skipped.excluded++; continue; }
+    if (!extSet.has(extOf(e.path))) { skipped.ext++; continue; }
+    if (e.size > maxBytes) { skipped.size++; continue; }
+    if (/^srcpack_.*\.txt$/.test(e.path.split("/").pop())) { skipped.ext++; continue; }
+    kept.push(e);
+  }
+  kept.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return { kept, skipped };
+}
+
+function partHeader(rootName, partNo, generated) {
+  return "# srcpack: " + rootName + " (part " + partNo + ")\n" +
+         "# generated: " + generated + "\n" +
+         "# root: " + rootName + "\n\n";
+}
+
+// files: [{ path, text }] in final order -> [{ name, text }] parts.
+// A block that alone exceeds the limit still gets its own part, as in the
+// PowerShell version.
+function buildParts(rootName, files, opts, generated, stamp) {
+  const parts = [];
+  let partNo = 1;
+  let buf = partHeader(rootName, partNo, generated);
+  let totalChars = 0;
+  for (const f of files) {
+    const block = "=== " + f.path + " ===\n" + f.text + "\n\n";
+    if (buf.length > 0 && buf.length + block.length > opts.maxPartChars) {
+      parts.push({ name: "srcpack_" + stamp + "_part" + partNo + ".txt", text: buf });
+      partNo++;
+      buf = partHeader(rootName, partNo, generated);
+    }
+    buf += block;
+    totalChars += block.length;
+  }
+  if (buf.length > 0) {
+    parts.push({ name: "srcpack_" + stamp + "_part" + partNo + ".txt", text: buf });
+  }
+  return { parts, totalChars };
+}
+
+function approxTokens(chars) { return Math.round(chars / 3.5); }
+// === CORE LOGIC END ===
+
+const $ = id => document.getElementById(id);
+$("exts").value = DEFAULT_EXTS.join(",");
+
+let selection = null; // { rootName, entries: [{ path, size, file }] }
+
+function currentOpts() {
+  return {
+    exts: $("exts").value.split(","),
+    maxFileKB: Math.max(1, parseInt($("maxFileKB").value, 10) || 512),
+    maxPartChars: Math.max(10000, parseInt($("maxPartChars").value, 10) || 1500000),
+  };
+}
+
+function showSelection() {
+  if (!selection) return;
+  const opts = currentOpts();
+  const { kept, skipped } = filterEntries(selection.entries, opts);
+  selection.kept = kept;
+  const totalBytes = kept.reduce((s, e) => s + e.size, 0);
+  $("status").textContent =
+    "フォルダ: " + selection.rootName + "\n" +
+    "対象ファイル: " + kept.length + " 件（合計 " + totalBytes.toLocaleString() + " バイト）\n" +
+    "対象外: 拡張子 " + skipped.ext + " 件 / 上限超え " + skipped.size + " 件 / 除外フォルダ " + skipped.excluded + " 件";
+  const list = $("fileList");
+  list.textContent = kept.map(e => e.path).join("\n");
+  list.style.display = kept.length ? "block" : "none";
+  $("pack").disabled = kept.length === 0;
+}
+
+async function walkHandle(dirHandle, prefix, out) {
+  for await (const entry of dirHandle.values()) {
+    const p = prefix ? prefix + "/" + entry.name : entry.name;
+    if (entry.kind === "directory") {
+      if (EXCLUDE_DIRS.has(entry.name)) continue;
+      await walkHandle(entry, p, out);
+    } else if (entry.kind === "file") {
+      const file = await entry.getFile();
+      out.push({ path: p, size: file.size, file });
+    }
+  }
+}
+
+if (window.showDirectoryPicker) {
+  $("pickDir").addEventListener("click", async () => {
+    try {
+      const dir = await window.showDirectoryPicker();
+      const entries = [];
+      $("status").textContent = "読み取り中…";
+      await walkHandle(dir, "", entries);
+      selection = { rootName: dir.name, entries };
+      showSelection();
+    } catch (e) {
+      if (e && e.name !== "AbortError") {
+        $("status").textContent = "読み取りに失敗しました: " + e.message;
+      }
+    }
+  });
+} else {
+  $("pickDir").style.display = "none";
+  $("fallbackWrap").style.display = "block";
+  $("dirInput").addEventListener("change", ev => {
+    const files = Array.from(ev.target.files || []);
+    if (!files.length) return;
+    const rootName = (files[0].webkitRelativePath || "").split("/")[0] || "root";
+    const entries = files.map(f => ({
+      path: (f.webkitRelativePath || f.name).split("/").slice(1).join("/") || f.name,
+      size: f.size,
+      file: f,
+    }));
+    selection = { rootName, entries };
+    showSelection();
+  });
+}
+
+$("exts").addEventListener("change", showSelection);
+$("maxFileKB").addEventListener("change", showSelection);
+
+$("pack").addEventListener("click", async () => {
+  if (!selection || !selection.kept) return;
+  const opts = currentOpts();
+  $("pack").disabled = true;
+  $("status").textContent = "読み込み中…";
+  const files = [];
+  const unreadable = [];
+  for (const e of selection.kept) {
+    try {
+      const text = await e.file.text();
+      if (text.includes("\0")) { unreadable.push(e.path + "（バイナリと判断）"); continue; }
+      files.push({ path: e.path, text });
+    } catch (err) {
+      unreadable.push(e.path + "（" + err.message + "）");
+    }
+  }
+  const now = new Date();
+  const pad = n => String(n).padStart(2, "0");
+  const stamp = now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate()) + "-" + pad(now.getHours()) + pad(now.getMinutes());
+  const generated = now.getFullYear() + "-" + pad(now.getMonth() + 1) + "-" + pad(now.getDate()) + " " + pad(now.getHours()) + ":" + pad(now.getMinutes());
+  const { parts, totalChars } = buildParts(selection.rootName, files, opts, generated, stamp);
+  parts.forEach((part, i) => {
+    setTimeout(() => {
+      const blob = new Blob([part.text], { type: "text/plain;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = part.name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    }, i * 500);
+  });
+  $("status").textContent =
+    "対象ファイル: " + files.length + " 件 / 合計 " + totalChars.toLocaleString() + " 文字（概算 " + approxTokens(totalChars).toLocaleString() + " トークン）\n" +
+    "書き出し: " + parts.map(p => p.name).join(", ") +
+    (unreadable.length ? "\n読み飛ばし: " + unreadable.join(", ") : "");
+  $("pack").disabled = false;
+});
+</script>
+</body>
+</html>
