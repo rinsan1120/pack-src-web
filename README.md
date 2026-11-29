@@ -13,7 +13,8 @@
 
 ## 仕様（PowerShell 版と同一）
 
-- 対象の拡張子は初期値で kt, java, xml, gradle, kts, cs, swift, h, m, mm, c, cpp, py, js, ts, tsx, jsx, json, html, css, md, sh, bat, ps1, toml, yaml, yml, properties（画面で変更可）
+- 対象の拡張子は初期値で kt, java, xml, gradle, kts, cs, swift, h, m, mm, c, cpp, py, js, ts, tsx, jsx, json, html, css, md, sh, bat, ps1, toml, yaml, yml, properties, shader, hlsl, cginc, glsl, vert, frag, asmdef, uxml, uss, hpp, cc, cmake（画面で変更可）
+- `CMakeLists.txt` は拡張子でなくファイル名で対象にする（除外フォルダ内・上限超えは対象外のまま）
 - `.git` / `build` / `node_modules` などの生成物フォルダは自動で除外
 - 1ファイル512KB超は対象外（画面で変更可）
 - 合計150万文字を超えたら part2, part3… に分割（画面で変更可）

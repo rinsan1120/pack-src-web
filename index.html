@@ -78,8 +78,12 @@
 // Pure logic shared with the PowerShell version (pack-src.ps1): same default
 // extensions, same excluded directories, same size and split limits, same
 // output format. Kept free of DOM access so it can be tested on its own.
-const DEFAULT_EXTS = ["kt","java","xml","gradle","kts","cs","swift","h","m","mm","c","cpp","py","js","ts","tsx","jsx","json","html","css","md","sh","bat","ps1","toml","yaml","yml","properties"];
+const DEFAULT_EXTS = ["kt","java","xml","gradle","kts","cs","swift","h","m","mm","c","cpp","py","js","ts","tsx","jsx","json","html","css","md","sh","bat","ps1","toml","yaml","yml","properties","shader","hlsl","cginc","glsl","vert","frag","asmdef","uxml","uss","hpp","cc","cmake"];
 const EXCLUDE_DIRS = new Set([".git",".gradle",".idea",".vs","build","bin","obj","node_modules","Library","Temp","Logs","Pods","DerivedData",".cxx","captures"]);
+// Well-known files whose extension alone would miss them (CMakeLists.txt is
+// a .txt). Matched by file name, case-insensitively; the directory exclusion
+// and the size limit still apply.
+const KNOWN_NAMES = new Set(["cmakelists.txt"]);
 
 function extOf(name) {
   const i = name.lastIndexOf(".");
@@ -103,9 +107,10 @@ function filterEntries(entries, opts) {
   const skipped = { ext: 0, size: 0, excluded: 0 };
   for (const e of entries) {
     if (pathExcluded(e.path)) { skipped.excluded++; continue; }
-    if (!extSet.has(extOf(e.path))) { skipped.ext++; continue; }
+    const base = e.path.split("/").pop();
+    if (!extSet.has(extOf(e.path)) && !KNOWN_NAMES.has(base.toLowerCase())) { skipped.ext++; continue; }
     if (e.size > maxBytes) { skipped.size++; continue; }
-    if (/^srcpack_.*\.txt$/.test(e.path.split("/").pop())) { skipped.ext++; continue; }
+    if (/^srcpack_.*\.txt$/.test(base)) { skipped.ext++; continue; }
     kept.push(e);
   }
   kept.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
