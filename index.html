@@ -27,10 +27,18 @@
   button:disabled { opacity: .45; cursor: default; }
   .actions { display: flex; gap: 12px; align-items: center; margin: 16px 0; flex-wrap: wrap; }
   #status { font-size: 14px; line-height: 1.7; white-space: pre-wrap; }
-  #fileList {
-    font-family: ui-monospace, Consolas, monospace; font-size: 12px; line-height: 1.6;
+  #fileTree {
+    font-family: ui-monospace, Consolas, monospace; font-size: 12px; line-height: 1.7;
     border: 1px solid #8884; border-radius: 8px; padding: 10px 12px;
-    max-height: 260px; overflow: auto; white-space: pre; display: none;
+    max-height: 320px; overflow: auto; margin-top: 8px;
+  }
+  #fileTree summary { cursor: pointer; }
+  #fileTree .tkids { margin-left: 16px; }
+  #fileTree input[type="checkbox"] { margin-right: 6px; }
+  #fileTree .excl { opacity: .55; }
+  #fileTree .badge {
+    border: 1px solid currentColor; border-radius: 4px; font-size: 10px;
+    padding: 0 4px; margin-left: 6px;
   }
   .note { font-size: 12px; opacity: .7; line-height: 1.6; }
   #dropOverlay {
@@ -76,7 +84,15 @@
   </div>
 
   <div id="status"></div>
-  <div id="fileList"></div>
+  <div id="filePanel" style="display:none;">
+    <label for="treeSearch">ファイル一覧（除外したいファイルやフォルダにチェック）</label>
+    <input type="text" id="treeSearch" placeholder="ファイル名で検索">
+    <div id="fileTree"></div>
+    <div class="actions" style="margin:8px 0;">
+      <button id="clearExcl" type="button">除外登録をすべて解除</button>
+    </div>
+    <p class="note">除外登録はこのブラウザに保存され、次回も同じ相対パスに効きます。フォルダにチェックすると配下はすべて除外され、配下のファイルはフォルダのチェックで管理されます。</p>
+  </div>
 
   <p class="note">出力ファイル名は srcpack_日時_part1.txt の形で、ダウンロードフォルダに保存されます。ファイルが複数に分割された場合は、ブラウザに「複数のダウンロード」の許可を求められることがあります。</p>
 </main>
@@ -109,23 +125,73 @@ function pathExcluded(relPath) {
   return false;
 }
 
+// True when relPath itself or one of its ancestor folders is in the
+// manually registered exclusion set.
+function isManuallyExcluded(relPath, excludedPaths) {
+  if (!excludedPaths || excludedPaths.size === 0) return false;
+  if (excludedPaths.has(relPath)) return true;
+  const segs = relPath.split("/");
+  let cur = "";
+  for (let i = 0; i < segs.length - 1; i++) {
+    cur = cur ? cur + "/" + segs[i] : segs[i];
+    if (excludedPaths.has(cur)) return true;
+  }
+  return false;
+}
+
 // entries: [{ path, size }] -> those that pass the extension / size /
 // exclusion filters, sorted by path. Skipped entries are reported by reason.
+// "listed" is the population shown in the file tree: everything that passes
+// the automatic filters, including manually excluded files (so they can be
+// unchecked again). "kept" is listed minus the manually excluded ones.
+// opts.excludedPaths is an optional Set of registered paths.
 function filterEntries(entries, opts) {
   const extSet = new Set(opts.exts.map(e => e.trim().replace(/^\./, "").toLowerCase()).filter(Boolean));
   const maxBytes = opts.maxFileKB * 1024;
   const kept = [];
-  const skipped = { ext: 0, size: 0, excluded: 0 };
+  const listed = [];
+  const skipped = { ext: 0, size: 0, excluded: 0, manual: 0 };
   for (const e of entries) {
     if (pathExcluded(e.path)) { skipped.excluded++; continue; }
     const base = e.path.split("/").pop();
     if (!extSet.has(extOf(e.path)) && !KNOWN_NAMES.has(base.toLowerCase())) { skipped.ext++; continue; }
     if (e.size > maxBytes) { skipped.size++; continue; }
     if (/^srcpack_.*\.txt$/.test(base)) { skipped.ext++; continue; }
+    listed.push(e);
+    if (isManuallyExcluded(e.path, opts.excludedPaths)) { skipped.manual++; continue; }
     kept.push(e);
   }
-  kept.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return { kept, skipped };
+  const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  kept.sort(byPath);
+  listed.sort(byPath);
+  return { kept, listed, skipped };
+}
+
+// entries: [{ path, ... }] -> a folder tree rooted at an unnamed node.
+// Node shape: { name, path, dir, children: [node], entry } where entry is
+// set on file nodes only. Children sort folders first, then files, by name.
+function buildTree(entries) {
+  const root = { name: "", path: "", dir: true, children: [], entry: null };
+  const dirMap = new Map([["", root]]);
+  const ensureDir = path => {
+    if (dirMap.has(path)) return dirMap.get(path);
+    const parent = ensureDir(path.split("/").slice(0, -1).join("/"));
+    const node = { name: path.split("/").pop(), path, dir: true, children: [], entry: null };
+    parent.children.push(node);
+    dirMap.set(path, node);
+    return node;
+  };
+  for (const e of entries) {
+    const segs = e.path.split("/");
+    const parent = ensureDir(segs.slice(0, -1).join("/"));
+    parent.children.push({ name: segs[segs.length - 1], path: e.path, dir: false, children: [], entry: e });
+  }
+  const sortRec = node => {
+    node.children.sort((a, b) => (a.dir === b.dir ? (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) : a.dir ? -1 : 1));
+    node.children.forEach(sortRec);
+  };
+  sortRec(root);
+  return root;
 }
 
 function partHeader(rootName, partNo, generated) {
@@ -174,21 +240,140 @@ function currentOpts() {
   };
 }
 
+// --- Manual exclusion registrations -------------------------------------
+// Relative paths the user checked for exclusion. Persisted in this browser
+// so the same relative paths stay excluded on the next load. Registering a
+// folder excludes everything under it; files under a registered folder are
+// managed by the folder's checkbox.
+const EXCL_KEY = "packsrc.excludedPaths.v1";
+let registered = (() => {
+  try {
+    const raw = localStorage.getItem(EXCL_KEY);
+    return new Set(raw ? JSON.parse(raw) : []);
+  } catch (e) { return new Set(); }
+})();
+function saveRegistered() {
+  try { localStorage.setItem(EXCL_KEY, JSON.stringify(Array.from(registered))); } catch (e) {}
+}
+const openFolders = new Set();
+
+function fmtSize(n) {
+  if (n < 1024) return n + " B";
+  if (n < 1024 * 1024) return Math.round(n / 1024) + " KB";
+  return (n / (1024 * 1024)).toFixed(1) + " MB";
+}
+
 function showSelection() {
   if (!selection) return;
   const opts = currentOpts();
-  const { kept, skipped } = filterEntries(selection.entries, opts);
+  opts.excludedPaths = registered;
+  const { kept, listed, skipped } = filterEntries(selection.entries, opts);
   selection.kept = kept;
+  selection.listed = listed;
   const totalBytes = kept.reduce((s, e) => s + e.size, 0);
   $("status").textContent =
     "フォルダ: " + selection.rootName + "\n" +
     "対象ファイル: " + kept.length + " 件（合計 " + totalBytes.toLocaleString() + " バイト）\n" +
-    "対象外: 拡張子 " + skipped.ext + " 件 / 上限超え " + skipped.size + " 件 / 除外フォルダ " + skipped.excluded + " 件";
-  const list = $("fileList");
-  list.textContent = kept.map(e => e.path).join("\n");
-  list.style.display = kept.length ? "block" : "none";
+    "対象外: 拡張子 " + skipped.ext + " 件 / 上限超え " + skipped.size + " 件 / 除外フォルダ " + skipped.excluded + " 件 / 手動除外 " + skipped.manual + " 件";
+  $("filePanel").style.display = listed.length ? "block" : "none";
+  renderTree();
   $("pack").disabled = kept.length === 0;
 }
+
+function setSelection(sel) {
+  selection = sel;
+  $("treeSearch").value = "";
+  showSelection();
+}
+
+function renderTree() {
+  const box = $("fileTree");
+  box.textContent = "";
+  if (!selection || !selection.listed) return;
+  const q = $("treeSearch").value.trim().toLowerCase();
+  if (q) {
+    const hits = selection.listed.filter(e => e.path.split("/").pop().toLowerCase().includes(q));
+    if (!hits.length) {
+      box.textContent = "一致するファイルがありません。";
+      return;
+    }
+    for (const e of hits) box.appendChild(fileRow(e, true));
+    return;
+  }
+  const tree = buildTree(selection.listed);
+  for (const child of tree.children) box.appendChild(treeNode(child));
+}
+
+function countFiles(node) {
+  if (!node.dir) return 1;
+  return node.children.reduce((s, c) => s + countFiles(c), 0);
+}
+
+function makeCheckbox(checked, disabled, onChange) {
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.checked = checked;
+  cb.disabled = !!disabled;
+  // A checkbox inside a <summary> must not toggle the folder open/closed.
+  cb.addEventListener("click", e => e.stopPropagation());
+  cb.addEventListener("change", () => onChange(cb.checked));
+  return cb;
+}
+
+function badge() {
+  const b = document.createElement("span");
+  b.className = "badge";
+  b.textContent = "除外";
+  return b;
+}
+
+function toggleRegistered(path, on) {
+  if (on) registered.add(path); else registered.delete(path);
+  saveRegistered();
+  showSelection();
+}
+
+function fileRow(entry, showPath) {
+  const row = document.createElement("div");
+  row.className = "trow";
+  const excl = isManuallyExcluded(entry.path, registered);
+  const viaFolder = excl && !registered.has(entry.path);
+  row.appendChild(makeCheckbox(excl, viaFolder, on => toggleRegistered(entry.path, on)));
+  const name = document.createElement("span");
+  name.textContent = (showPath ? entry.path : entry.path.split("/").pop()) + " （" + fmtSize(entry.size) + "）";
+  row.appendChild(name);
+  if (excl) { row.classList.add("excl"); row.appendChild(badge()); }
+  return row;
+}
+
+function treeNode(node) {
+  if (!node.dir) return fileRow(node.entry, false);
+  const det = document.createElement("details");
+  det.open = openFolders.has(node.path);
+  det.addEventListener("toggle", () => {
+    if (det.open) openFolders.add(node.path); else openFolders.delete(node.path);
+  });
+  const sum = document.createElement("summary");
+  const excl = registered.has(node.path);
+  sum.appendChild(makeCheckbox(excl, false, on => toggleRegistered(node.path, on)));
+  const label = document.createElement("span");
+  label.textContent = node.name + "/ （" + countFiles(node) + " 件）";
+  sum.appendChild(label);
+  if (excl) { sum.classList.add("excl"); sum.appendChild(badge()); }
+  det.appendChild(sum);
+  const kids = document.createElement("div");
+  kids.className = "tkids";
+  for (const child of node.children) kids.appendChild(treeNode(child));
+  det.appendChild(kids);
+  return det;
+}
+
+$("treeSearch").addEventListener("input", renderTree);
+$("clearExcl").addEventListener("click", () => {
+  registered.clear();
+  saveRegistered();
+  showSelection();
+});
 
 async function walkHandle(dirHandle, prefix, out) {
   for await (const entry of dirHandle.values()) {
@@ -210,8 +395,7 @@ if (window.showDirectoryPicker) {
       const entries = [];
       $("status").textContent = "読み取り中…";
       await walkHandle(dir, "", entries);
-      selection = { rootName: dir.name, entries };
-      showSelection();
+      setSelection({ rootName: dir.name, entries });
     } catch (e) {
       if (e && e.name !== "AbortError") {
         $("status").textContent = "読み取りに失敗しました: " + e.message;
@@ -230,8 +414,7 @@ if (window.showDirectoryPicker) {
       size: f.size,
       file: f,
     }));
-    selection = { rootName, entries };
-    showSelection();
+    setSelection({ rootName, entries });
   });
 }
 
@@ -310,8 +493,7 @@ async function acceptDrop(dataTransfer) {
       $("status").textContent = "ドロップされたものにファイルが含まれていませんでした。";
       return;
     }
-    selection = { rootName, entries };
-    showSelection();
+    setSelection({ rootName, entries });
   } catch (e) {
     $("status").textContent = "読み取りに失敗しました: " + e.message;
   }
