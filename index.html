@@ -105,7 +105,7 @@
 // Pure logic shared with the PowerShell version (pack-src.ps1): same default
 // extensions, same excluded directories, same size and split limits, same
 // output format. Kept free of DOM access so it can be tested on its own.
-const DEFAULT_EXTS = ["kt","java","xml","gradle","kts","cs","swift","h","m","mm","c","cpp","py","js","ts","tsx","jsx","json","html","css","md","sh","bat","ps1","toml","yaml","yml","properties","shader","hlsl","cginc","glsl","vert","frag","asmdef","uxml","uss","hpp","cc","cmake"];
+const DEFAULT_EXTS = ["kt","java","xml","gradle","kts","cs","swift","h","m","mm","c","cpp","py","js","ts","tsx","jsx","json","html","css","md","sh","bat","ps1","toml","yaml","yml","properties","shader","hlsl","cginc","glsl","vert","frag","asmdef","uxml","uss","hpp","cc","cmake","txt","dart","cjs","mjs","csproj","plist","pbxproj","xcconfig","xcscheme","xcsettings","xcworkspacedata","storyboard","xib","entitlements","cmd","command","proto","patch","xaml","geojson","pro","csv","psm1","vbs","inf","gitignore","gitattributes"];
 const EXCLUDE_DIRS = new Set([".git",".gradle",".idea",".vs","build","bin","obj","node_modules","Library","Temp","Logs","Pods","DerivedData",".cxx","captures"]);
 // Well-known files whose extension alone would miss them (CMakeLists.txt is
 // a .txt). Matched by file name, case-insensitively; the directory exclusion
