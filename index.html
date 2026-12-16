@@ -27,8 +27,8 @@
   button.small { font-size: 12px; padding: 5px 10px; border-radius: 6px; }
   button:disabled { opacity: .45; cursor: default; }
   .actions { display: flex; gap: 12px; align-items: center; margin: 16px 0; flex-wrap: wrap; }
-  .search-bulk { display: none; gap: 8px; align-items: center; margin: 8px 0 4px; flex-wrap: wrap; }
   .cond-footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .search-bulk { display: none; gap: 8px; align-items: center; margin: 8px 0 4px; flex-wrap: wrap; }
   #status { font-size: 14px; line-height: 1.7; white-space: pre-wrap; }
   #fileTree {
     font-family: ui-monospace, Consolas, monospace; font-size: 12px; line-height: 1.7;
@@ -58,7 +58,7 @@
 <body>
 <main>
   <h1>pack-src web</h1>
-  <p class="sub">フォルダを選ぶか、このページへフォルダをドラッグ＆ドロップすると、その中のソースコードを「ファイル名見出し付き」のテキストにまとめます。AI にローカルのコードを読ませるための道具です。処理はすべてこのブラウザの中で行われ、ファイルが外部サーバーに送られることはありません。</p>
+  <p class="sub">フォルダを選ぶか、このページへフォルダをドラッグ＆ドロップすると、その中のソースコードを「ファイル名見出し付き」のテキストにまとめます。AI にローカルのコードを読ませるための道具です。処理はすべてこのブラウザの中で行われ、ファイルが外部に送られることはありません。</p>
 
   <fieldset>
     <legend>条件</legend>
@@ -145,7 +145,7 @@ function isManuallyExcluded(relPath, excludedPaths) {
 }
 
 function filterEntries(entries, opts) {
-  const extSet = new Set(opts.exts.map(e => e.trim().replace(/^./, "").toLowerCase()).filter(Boolean));
+  const extSet = new Set(opts.exts.map(e => e.trim().replace(/^\./, "").toLowerCase()).filter(Boolean));
   const maxBytes = opts.maxFileKB * 1024;
   const kept = [];
   const listed = [];
@@ -155,7 +155,7 @@ function filterEntries(entries, opts) {
     const base = e.path.split("/").pop();
     if (!extSet.has(extOf(e.path)) && !KNOWN_NAMES.has(base.toLowerCase())) { skipped.ext++; continue; }
     if (e.size > maxBytes) { skipped.size++; continue; }
-    if (/^srcpack_.*.txt$/.test(base)) { skipped.ext++; continue; }
+    if (/^srcpack_.*\.txt$/.test(base)) { skipped.ext++; continue; }
     listed.push(e);
     if (isManuallyExcluded(e.path, opts.excludedPaths)) { skipped.manual++; continue; }
     kept.push(e);
@@ -191,19 +191,12 @@ function buildTree(entries) {
 }
 
 function partHeader(rootName, partNo, totalParts, generated, partPaths) {
-  const toc = partPaths.map(p => "#   - " + p).join("
-");
-  return "# srcpack: " + rootName + " (part " + partNo + "/" + totalParts + ")
-" +
-         "# generated: " + generated + "
-" +
-         "# root: " + rootName + "
-" +
-         "# files (" + partPaths.length + "):
-" +
-         toc + "
-
-";
+  const toc = partPaths.map(p => "#   - " + p).join("\n");
+  return "# srcpack: " + rootName + " (part " + partNo + "/" + totalParts + ")\n" +
+         "# generated: " + generated + "\n" +
+         "# root: " + rootName + "\n" +
+         "# files (" + partPaths.length + "):\n" +
+         toc + "\n\n";
 }
 
 function buildParts(rootName, files, opts, generated, stamp) {
@@ -214,10 +207,7 @@ function buildParts(rootName, files, opts, generated, stamp) {
   let totalChars = 0;
 
   for (const f of files) {
-    const block = "=== " + f.path + " ===
-" + f.text + "
-
-";
+    const block = "=== " + f.path + " ===\n" + f.text + "\n\n";
     if (curBlocks.length > 0 && curChars + block.length + 500 > opts.maxPartChars) {
       rawParts.push({ blocks: curBlocks, paths: curPaths });
       curBlocks = [];
@@ -251,10 +241,16 @@ function buildSearchMatcher(rawQuery) {
   const q = rawQuery.trim().toLowerCase();
   if (!q) return null;
   if (q.includes("*") || q.includes("?")) {
-    const escaped = q.replace(/[.+^${}()|[\]\\]/g, "\\$&")
-                     .replace(/\*/g, ".*")
-                     .replace(/\?/g, ".");
-    const re = new RegExp("^" + escaped + "$");
+    let pat = "^";
+    for (let i = 0; i < q.length; i++) {
+      const ch = q[i];
+      if (ch === "*") pat += ".*";
+      else if (ch === "?") pat += ".";
+      else if ("\\^$.|+()[]{}".includes(ch)) pat += "\\" + ch;
+      else pat += ch;
+    }
+    pat += "$";
+    const re = new RegExp(pat);
     return relPath => {
       const p = relPath.toLowerCase();
       const base = p.split("/").pop();
@@ -338,10 +334,8 @@ function showSelection() {
   selection.listed = listed;
   const totalBytes = kept.reduce((s, e) => s + e.size, 0);
   $("status").textContent =
-    "フォルダ: " + selection.rootName + "
-" +
-    "対象ファイル: " + kept.length + " 件（合計 " + totalBytes.toLocaleString() + " バイト）
-" +
+    "フォルダ: " + selection.rootName + "\n" +
+    "対象ファイル: " + kept.length + " 件（合計 " + totalBytes.toLocaleString() + " バイト）\n" +
     "対象外: 拡張子 " + skipped.ext + " 件 / 上限超え " + skipped.size + " 件 / 除外フォルダ " + skipped.excluded + " 件 / 手動除外 " + skipped.manual + " 件";
   $("filePanel").style.display = listed.length ? "block" : "none";
   renderTree();
@@ -628,7 +622,7 @@ $("pack").addEventListener("click", async () => {
   for (const e of selection.kept) {
     try {
       const text = await e.file.text();
-      if (text.includes(" ")) { unreadable.push(e.path + "（バイナリと判断）"); continue; }
+      if (text.includes("\0")) { unreadable.push(e.path + "（バイナリと判断）"); continue; }
       files.push({ path: e.path, text });
     } catch (err) {
       unreadable.push(e.path + "（" + err.message + "）");
@@ -650,11 +644,9 @@ $("pack").addEventListener("click", async () => {
     }, i * 500);
   });
   $("status").textContent =
-    "対象ファイル: " + files.length + " 件 / 合計 " + totalChars.toLocaleString() + " 文字（概算 " + approxTokens(totalChars).toLocaleString() + " トークン）
-" +
+    "対象ファイル: " + files.length + " 件 / 合計 " + totalChars.toLocaleString() + " 文字（概算 " + approxTokens(totalChars).toLocaleString() + " トークン）\n" +
     "書き出し: " + parts.map(p => p.name).join(", ") +
-    (unreadable.length ? "
-読み飛ばし: " + unreadable.join(", ") : "");
+    (unreadable.length ? "\n読み飛ばし: " + unreadable.join(", ") : "");
   $("pack").disabled = false;
 });
 </script>
