@@ -24,8 +24,10 @@
     border: 1px solid #8886; background: transparent; color: inherit;
   }
   button.primary { background: #2f6fed; border-color: #2f6fed; color: #fff; }
+  button.small { font-size: 12px; padding: 5px 10px; border-radius: 6px; }
   button:disabled { opacity: .45; cursor: default; }
   .actions { display: flex; gap: 12px; align-items: center; margin: 16px 0; flex-wrap: wrap; }
+  .cond-footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
   #status { font-size: 14px; line-height: 1.7; white-space: pre-wrap; }
   #fileTree {
     font-family: ui-monospace, Consolas, monospace; font-size: 12px; line-height: 1.7;
@@ -40,7 +42,7 @@
     border: 1px solid currentColor; border-radius: 4px; font-size: 10px;
     padding: 0 4px; margin-left: 6px;
   }
-  .note { font-size: 12px; opacity: .7; line-height: 1.6; }
+  .note { font-size: 12px; opacity: .7; line-height: 1.6; margin: 0; }
   #dropOverlay {
     position: fixed; inset: 0; z-index: 10; display: none;
     align-items: center; justify-content: center; pointer-events: none;
@@ -55,7 +57,7 @@
 <body>
 <main>
   <h1>pack-src web</h1>
-  <p class="sub">フォルダを選ぶか、このページへフォルダをドラッグ＆ドロップすると、その中のソースコードを「ファイル名見出し付き」の1本のテキストにまとめます。AI にローカルのコードを読ませるための道具です。処理はすべてこのブラウザの中で行われ、ファイルが外部に送られることはありません。</p>
+  <p class="sub">フォルダを選ぶか、このページへフォルダをドラッグ＆ドロップすると、その中のソースコードを「ファイル名見出し付き」のテキストにまとめます。AI にローカルのコードを読ませるための道具です。処理はすべてこのブラウザの中で行われ、ファイルが外部サーバーに送られることはありません。</p>
 
   <fieldset>
     <legend>条件</legend>
@@ -67,11 +69,14 @@
         <input type="number" id="maxFileKB" value="512" min="1">
       </div>
       <div>
-        <label for="maxPartChars">分割する文字数</label>
-        <input type="number" id="maxPartChars" value="1500000" min="10000" step="10000">
+        <label for="maxPartChars">分割する文字数（AI向け推奨: 100000）</label>
+        <input type="number" id="maxPartChars" value="100000" min="10000" step="10000">
       </div>
     </div>
-    <p class="note">.git / build / node_modules などの生成物フォルダは自動で除外されます。</p>
+    <div class="cond-footer">
+      <p class="note">.git / build / node_modules などの生成物フォルダは自動で除外されます。条件は自動保存されます。</p>
+      <button id="resetOpts" type="button" class="small">初期値に戻す</button>
+    </div>
   </fieldset>
 
   <div class="actions">
@@ -94,7 +99,7 @@
     <p class="note">除外登録はこのブラウザに保存され、次回も同じ相対パスに効きます。フォルダにチェックすると配下はすべて除外され、配下のファイルはフォルダのチェックで管理されます。</p>
   </div>
 
-  <p class="note">出力ファイル名は srcpack_日時_part1.txt の形で、ダウンロードフォルダに保存されます。ファイルが複数に分割された場合は、ブラウザに「複数のダウンロード」の許可を求められることがあります。</p>
+  <p class="note" style="margin-top:12px;">出力ファイル名は srcpack_日時_part1.txt の形で、ダウンロードフォルダに保存されます。ファイルが複数に分割された場合は、ブラウザに「複数のダウンロード」の許可を求められることがあります。</p>
 </main>
 
 <div id="dropOverlay"><div class="box">フォルダを離すと読み取ります<br><span style="font-size:13px; opacity:.7;">ファイル単体のドロップも受け付けます</span></div></div>
@@ -102,14 +107,10 @@
 <script>
 "use strict";
 // === CORE LOGIC START ===
-// Pure logic shared with the PowerShell version (pack-src.ps1): same default
-// extensions, same excluded directories, same size and split limits, same
-// output format. Kept free of DOM access so it can be tested on its own.
 const DEFAULT_EXTS = ["kt","java","xml","gradle","kts","cs","swift","h","m","mm","c","cpp","py","js","ts","tsx","jsx","json","html","css","md","sh","bat","ps1","toml","yaml","yml","properties","shader","hlsl","cginc","glsl","vert","frag","asmdef","uxml","uss","hpp","cc","cmake","txt","dart","cjs","mjs","csproj","plist","pbxproj","xcconfig","xcscheme","xcsettings","xcworkspacedata","storyboard","xib","entitlements","cmd","command","proto","patch","xaml","geojson","pro","csv","psm1","vbs","inf","gitignore","gitattributes"];
+const DEFAULT_MAX_FILE_KB = 512;
+const DEFAULT_MAX_PART_CHARS = 100000;
 const EXCLUDE_DIRS = new Set([".git",".gradle",".idea",".vs","build","bin","obj","node_modules","Library","Temp","Logs","Pods","DerivedData",".cxx","captures"]);
-// Well-known files whose extension alone would miss them (CMakeLists.txt is
-// a .txt). Matched by file name, case-insensitively; the directory exclusion
-// and the size limit still apply.
 const KNOWN_NAMES = new Set(["cmakelists.txt"]);
 
 function extOf(name) {
@@ -125,8 +126,6 @@ function pathExcluded(relPath) {
   return false;
 }
 
-// True when relPath itself or one of its ancestor folders is in the
-// manually registered exclusion set.
 function isManuallyExcluded(relPath, excludedPaths) {
   if (!excludedPaths || excludedPaths.size === 0) return false;
   if (excludedPaths.has(relPath)) return true;
@@ -139,14 +138,8 @@ function isManuallyExcluded(relPath, excludedPaths) {
   return false;
 }
 
-// entries: [{ path, size }] -> those that pass the extension / size /
-// exclusion filters, sorted by path. Skipped entries are reported by reason.
-// "listed" is the population shown in the file tree: everything that passes
-// the automatic filters, including manually excluded files (so they can be
-// unchecked again). "kept" is listed minus the manually excluded ones.
-// opts.excludedPaths is an optional Set of registered paths.
 function filterEntries(entries, opts) {
-  const extSet = new Set(opts.exts.map(e => e.trim().replace(/^\./, "").toLowerCase()).filter(Boolean));
+  const extSet = new Set(opts.exts.map(e => e.trim().replace(/^./, "").toLowerCase()).filter(Boolean));
   const maxBytes = opts.maxFileKB * 1024;
   const kept = [];
   const listed = [];
@@ -156,7 +149,7 @@ function filterEntries(entries, opts) {
     const base = e.path.split("/").pop();
     if (!extSet.has(extOf(e.path)) && !KNOWN_NAMES.has(base.toLowerCase())) { skipped.ext++; continue; }
     if (e.size > maxBytes) { skipped.size++; continue; }
-    if (/^srcpack_.*\.txt$/.test(base)) { skipped.ext++; continue; }
+    if (/^srcpack_.*.txt$/.test(base)) { skipped.ext++; continue; }
     listed.push(e);
     if (isManuallyExcluded(e.path, opts.excludedPaths)) { skipped.manual++; continue; }
     kept.push(e);
@@ -167,9 +160,6 @@ function filterEntries(entries, opts) {
   return { kept, listed, skipped };
 }
 
-// entries: [{ path, ... }] -> a folder tree rooted at an unnamed node.
-// Node shape: { name, path, dir, children: [node], entry } where entry is
-// set on file nodes only. Children sort folders first, then files, by name.
 function buildTree(entries) {
   const root = { name: "", path: "", dir: true, children: [], entry: null };
   const dirMap = new Map([["", root]]);
@@ -194,33 +184,58 @@ function buildTree(entries) {
   return root;
 }
 
-function partHeader(rootName, partNo, generated) {
-  return "# srcpack: " + rootName + " (part " + partNo + ")\n" +
-         "# generated: " + generated + "\n" +
-         "# root: " + rootName + "\n\n";
+function partHeader(rootName, partNo, totalParts, generated, partPaths) {
+  const toc = partPaths.map(p => "#   - " + p).join("
+");
+  return "# srcpack: " + rootName + " (part " + partNo + "/" + totalParts + ")
+" +
+         "# generated: " + generated + "
+" +
+         "# root: " + rootName + "
+" +
+         "# files (" + partPaths.length + "):
+" +
+         toc + "
+
+";
 }
 
-// files: [{ path, text }] in final order -> [{ name, text }] parts.
-// A block that alone exceeds the limit still gets its own part, as in the
-// PowerShell version.
 function buildParts(rootName, files, opts, generated, stamp) {
-  const parts = [];
-  let partNo = 1;
-  let buf = partHeader(rootName, partNo, generated);
+  const rawParts = [];
+  let curBlocks = [];
+  let curPaths = [];
+  let curChars = 0;
   let totalChars = 0;
+
   for (const f of files) {
-    const block = "=== " + f.path + " ===\n" + f.text + "\n\n";
-    if (buf.length > 0 && buf.length + block.length > opts.maxPartChars) {
-      parts.push({ name: "srcpack_" + stamp + "_part" + partNo + ".txt", text: buf });
-      partNo++;
-      buf = partHeader(rootName, partNo, generated);
+    const block = "=== " + f.path + " ===
+" + f.text + "
+
+";
+    if (curBlocks.length > 0 && curChars + block.length + 500 > opts.maxPartChars) {
+      rawParts.push({ blocks: curBlocks, paths: curPaths });
+      curBlocks = [];
+      curPaths = [];
+      curChars = 0;
     }
-    buf += block;
+    curBlocks.push(block);
+    curPaths.push(f.path);
+    curChars += block.length;
     totalChars += block.length;
   }
-  if (buf.length > 0) {
-    parts.push({ name: "srcpack_" + stamp + "_part" + partNo + ".txt", text: buf });
+  if (curBlocks.length > 0) {
+    rawParts.push({ blocks: curBlocks, paths: curPaths });
   }
+
+  const totalParts = rawParts.length;
+  const parts = rawParts.map((rp, idx) => {
+    const partNo = idx + 1;
+    const header = partHeader(rootName, partNo, totalParts, generated, rp.paths);
+    return {
+      name: "srcpack_" + stamp + "_part" + partNo + ".txt",
+      text: header + rp.blocks.join("")
+    };
+  });
   return { parts, totalChars };
 }
 
@@ -228,23 +243,46 @@ function approxTokens(chars) { return Math.round(chars / 3.5); }
 // === CORE LOGIC END ===
 
 const $ = id => document.getElementById(id);
-$("exts").value = DEFAULT_EXTS.join(",");
 
-let selection = null; // { rootName, entries: [{ path, size, file }] }
+const OPTS_KEY = "packsrc.options.v1";
+function loadOptions() {
+  try {
+    const raw = localStorage.getItem(OPTS_KEY);
+    if (raw) {
+      const saved = JSON.parse(raw);
+      $("exts").value = typeof saved.exts === "string" ? saved.exts : DEFAULT_EXTS.join(",");
+      $("maxFileKB").value = Number.isFinite(saved.maxFileKB) ? saved.maxFileKB : DEFAULT_MAX_FILE_KB;
+      $("maxPartChars").value = Number.isFinite(saved.maxPartChars) ? saved.maxPartChars : DEFAULT_MAX_PART_CHARS;
+      return;
+    }
+  } catch (e) {}
+  $("exts").value = DEFAULT_EXTS.join(",");
+  $("maxFileKB").value = DEFAULT_MAX_FILE_KB;
+  $("maxPartChars").value = DEFAULT_MAX_PART_CHARS;
+}
+
+function saveOptions() {
+  try {
+    localStorage.setItem(OPTS_KEY, JSON.stringify({
+      exts: $("exts").value,
+      maxFileKB: Math.max(1, parseInt($("maxFileKB").value, 10) || DEFAULT_MAX_FILE_KB),
+      maxPartChars: Math.max(10000, parseInt($("maxPartChars").value, 10) || DEFAULT_MAX_PART_CHARS),
+    }));
+  } catch (e) {}
+}
+
+loadOptions();
+
+let selection = null;
 
 function currentOpts() {
   return {
     exts: $("exts").value.split(","),
-    maxFileKB: Math.max(1, parseInt($("maxFileKB").value, 10) || 512),
-    maxPartChars: Math.max(10000, parseInt($("maxPartChars").value, 10) || 1500000),
+    maxFileKB: Math.max(1, parseInt($("maxFileKB").value, 10) || DEFAULT_MAX_FILE_KB),
+    maxPartChars: Math.max(10000, parseInt($("maxPartChars").value, 10) || DEFAULT_MAX_PART_CHARS),
   };
 }
 
-// --- Manual exclusion registrations -------------------------------------
-// Relative paths the user checked for exclusion. Persisted in this browser
-// so the same relative paths stay excluded on the next load. Registering a
-// folder excludes everything under it; files under a registered folder are
-// managed by the folder's checkbox.
 const EXCL_KEY = "packsrc.excludedPaths.v1";
 let registered = (() => {
   try {
@@ -272,8 +310,10 @@ function showSelection() {
   selection.listed = listed;
   const totalBytes = kept.reduce((s, e) => s + e.size, 0);
   $("status").textContent =
-    "フォルダ: " + selection.rootName + "\n" +
-    "対象ファイル: " + kept.length + " 件（合計 " + totalBytes.toLocaleString() + " バイト）\n" +
+    "フォルダ: " + selection.rootName + "
+" +
+    "対象ファイル: " + kept.length + " 件（合計 " + totalBytes.toLocaleString() + " バイト）
+" +
     "対象外: 拡張子 " + skipped.ext + " 件 / 上限超え " + skipped.size + " 件 / 除外フォルダ " + skipped.excluded + " 件 / 手動除外 " + skipped.manual + " 件";
   $("filePanel").style.display = listed.length ? "block" : "none";
   renderTree();
@@ -314,7 +354,6 @@ function makeCheckbox(checked, disabled, onChange) {
   cb.type = "checkbox";
   cb.checked = checked;
   cb.disabled = !!disabled;
-  // A checkbox inside a <summary> must not toggle the folder open/closed.
   cb.addEventListener("click", e => e.stopPropagation());
   cb.addEventListener("change", () => onChange(cb.checked));
   return cb;
@@ -375,6 +414,12 @@ $("clearExcl").addEventListener("click", () => {
   showSelection();
 });
 
+$("resetOpts").addEventListener("click", () => {
+  try { localStorage.removeItem(OPTS_KEY); } catch (e) {}
+  loadOptions();
+  showSelection();
+});
+
 async function walkHandle(dirHandle, prefix, out) {
   for await (const entry of dirHandle.values()) {
     const p = prefix ? prefix + "/" + entry.name : entry.name;
@@ -418,17 +463,10 @@ if (window.showDirectoryPicker) {
   });
 }
 
-// --- Drag & drop ---------------------------------------------------------
-// Dropped folders arrive as FileSystemEntry objects (webkitGetAsEntry).
-// They are walked into the same { path, size, file } entries the picker
-// produces, with the same directory exclusions applied while walking, so
-// the rest of the pipeline cannot tell the two routes apart.
 function entryFile(entry) {
   return new Promise((resolve, reject) => entry.file(resolve, reject));
 }
 
-// readEntries returns at most one batch (100 in Chrome) per call; keep
-// calling until an empty batch says the directory is exhausted.
 function readAllChildren(dirEntry) {
   return new Promise((resolve, reject) => {
     const reader = dirEntry.createReader();
@@ -475,8 +513,6 @@ async function acceptDrop(dataTransfer) {
     const entries = [];
     let rootName;
     if (roots.length === 1 && roots[0].isDirectory) {
-      // A single dropped folder behaves exactly like picking that folder:
-      // it becomes the root and the paths are relative inside it.
       rootName = roots[0].name;
       await walkDroppedChildren(roots[0], "", entries);
     } else {
@@ -523,11 +559,13 @@ window.addEventListener("drop", e => {
   acceptDrop(e.dataTransfer);
 });
 
-$("exts").addEventListener("change", showSelection);
-$("maxFileKB").addEventListener("change", showSelection);
+$("exts").addEventListener("change", () => { saveOptions(); showSelection(); });
+$("maxFileKB").addEventListener("change", () => { saveOptions(); showSelection(); });
+$("maxPartChars").addEventListener("change", () => { saveOptions(); showSelection(); });
 
 $("pack").addEventListener("click", async () => {
   if (!selection || !selection.kept) return;
+  saveOptions();
   const opts = currentOpts();
   $("pack").disabled = true;
   $("status").textContent = "読み込み中…";
@@ -536,7 +574,7 @@ $("pack").addEventListener("click", async () => {
   for (const e of selection.kept) {
     try {
       const text = await e.file.text();
-      if (text.includes("\0")) { unreadable.push(e.path + "（バイナリと判断）"); continue; }
+      if (text.includes(" ")) { unreadable.push(e.path + "（バイナリと判断）"); continue; }
       files.push({ path: e.path, text });
     } catch (err) {
       unreadable.push(e.path + "（" + err.message + "）");
@@ -558,9 +596,11 @@ $("pack").addEventListener("click", async () => {
     }, i * 500);
   });
   $("status").textContent =
-    "対象ファイル: " + files.length + " 件 / 合計 " + totalChars.toLocaleString() + " 文字（概算 " + approxTokens(totalChars).toLocaleString() + " トークン）\n" +
+    "対象ファイル: " + files.length + " 件 / 合計 " + totalChars.toLocaleString() + " 文字（概算 " + approxTokens(totalChars).toLocaleString() + " トークン）
+" +
     "書き出し: " + parts.map(p => p.name).join(", ") +
-    (unreadable.length ? "\n読み飛ばし: " + unreadable.join(", ") : "");
+    (unreadable.length ? "
+読み飛ばし: " + unreadable.join(", ") : "");
   $("pack").disabled = false;
 });
 </script>
